@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Icono monocromático para la notificación de reproducción.
+     Se mantiene transparente para que Android lo coloree correctamente. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="446"
+    android:viewportHeight="346">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M26,147a26,26 0,1 0,0 52a26,26 0,1 0,0 -52M90,112c-11,0 -20,9 -20,20v82c0,11 9,20 20,20s20,-9 20,-20v-82c0,-11 -9,-20 -20,-20M157,49c-11,0 -20,9 -20,20v208c0,11 9,20 20,20s20,-9 20,-20v-208c0,-11 -9,-20 -20,-20M223,0c-11,0 -20,9 -20,20v306c0,11 9,20 20,20s20,-9 20,-20v-306c0,-11 -9,-20 -20,-20M290,49c-11,0 -20,9 -20,20v208c0,11 9,20 20,20s20,-9 20,-20v-208c0,-11 -9,-20 -20,-20M356,112c-11,0 -20,9 -20,20v82c0,11 9,20 20,20s20,-9 20,-20v-82c0,-11 -9,-20 -20,-20M420,147a26,26 0,1 0,0 52a26,26 0,1 0,0 -52" />
+</vector>

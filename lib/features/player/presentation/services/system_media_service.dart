@@ -17,6 +17,10 @@ class SystemMediaService {
       config: const AudioServiceConfig(
         androidNotificationChannelId: 'mushare.playback',
         androidNotificationChannelName: 'Reproducción de MuShare',
+        // Android exige que el icono pequeño sea monocromático y tenga
+        // transparencia. Usar el PNG del lanzador aquí hace que se vea como
+        // un cuadro; este drawable vectorial se adapta al color del sistema.
+        androidNotificationIcon: 'drawable/ic_notification',
         androidStopForegroundOnPause: false,
       ),
     );
@@ -49,7 +53,7 @@ class _MuShareAudioHandler extends BaseAudioHandler {
   Future<void> Function()? onToggle;
   Future<void> Function()? onNext;
   Future<void> Function()? onPrevious;
-  String? _lastMediaId;
+  String? _lastMediaSignature;
 
   void update({
     required SongEntity? song,
@@ -57,8 +61,9 @@ class _MuShareAudioHandler extends BaseAudioHandler {
     required Duration position,
   }) {
     if (song == null) return;
-    if (_lastMediaId != song.filePath) {
-      _lastMediaId = song.filePath;
+    final signature = '${song.filePath}|${song.title}|${song.artist}|${song.album}|${song.artworkPath}';
+    if (_lastMediaSignature != signature) {
+      _lastMediaSignature = signature;
       mediaItem.add(MediaItem(
         id: song.filePath,
         title: song.title,

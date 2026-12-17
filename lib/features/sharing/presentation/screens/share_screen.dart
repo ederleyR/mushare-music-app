@@ -9,6 +9,7 @@ import '../../../library/domain/entities/song.dart';
 import '../../../library/presentation/providers/library_provider.dart';
 import '../../../player/presentation/services/audio_output_service.dart';
 import '../providers/local_share_provider.dart';
+import 'qr_pairing_widgets.dart';
 
 class ShareScreen extends ConsumerStatefulWidget {
   const ShareScreen({super.key});
@@ -114,6 +115,20 @@ class _ShareScreenState extends ConsumerState<ShareScreen> {
               child: CircularProgressIndicator(),
             )),
           if (share.error != null) _ErrorCard(message: share.error!),
+          if (share.isRunning && share.pairingPayload != null) ...[
+            const SizedBox(height: 12),
+            Card(
+              child: ListTile(
+                leading: Icon(Icons.qr_code_2_rounded,
+                    color: Theme.of(context).colorScheme.primary),
+                title: const Text('Conectar con código QR'),
+                subtitle: const Text(
+                    'Úsalo si el otro equipo no aparece automáticamente.'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => _showQrOptions(share.pairingPayload!),
+              ),
+            ),
+          ],
           for (final incoming in share.incomingTransfers) ...[
             const SizedBox(height: 12),
             _IncomingTransferCard(transfer: incoming),
@@ -153,6 +168,40 @@ class _ShareScreenState extends ConsumerState<ShareScreen> {
             ),
           ],
         ],
+      ),
+    );
+  }
+
+  Future<void> _showQrOptions(String payload) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Wrap(children: [
+          ListTile(
+            leading: const Icon(Icons.qr_code_2_rounded),
+            title: const Text('Mostrar mi código'),
+            subtitle: const Text('La otra persona lo escanea desde MuShare'),
+            onTap: () {
+              Navigator.pop(sheetContext);
+              showModalBottomSheet<void>(
+                context: context,
+                showDragHandle: true,
+                builder: (_) => PairingQrSheet(payload: payload),
+              );
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.qr_code_scanner_rounded),
+            title: const Text('Escanear código'),
+            subtitle: const Text('Conecta un dispositivo de la misma red'),
+            onTap: () {
+              Navigator.pop(sheetContext);
+              Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => const QrScannerScreen()));
+            },
+          ),
+        ]),
       ),
     );
   }

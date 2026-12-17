@@ -14,6 +14,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:http/http.dart' as http;
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/settings/app_settings.dart';
 import '../../../../core/utils/permission_utils.dart';
@@ -24,8 +25,11 @@ import '../../../player/presentation/widgets/now_playing_screen.dart';
 import '../../../player/domain/entities/lyrics.dart';
 import '../../domain/entities/song.dart';
 import '../../domain/entities/playlist.dart';
+import '../../data/services/artwork_search_service.dart';
 
 enum SongSort { alphabetical, duration, mostPlayed, leastPlayed, newest }
+
+enum _ArtworkChoice { smart, file }
 
 OverlayEntry? _libraryToastEntry;
 
@@ -295,8 +299,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                             ? null
                             : () => _showPlaylistPicker(
                                 context, ref, song, playlists),
-                        onArtworkTap:
-                            song.id == null ? null : () => _addArtwork(song),
+                        onArtworkTap: song.id == null || song.artworkPath != null
+                            ? null
+                            : () => _addArtwork(song),
                       );
                     },
                   ),
@@ -345,6 +350,34 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   }
 
   Future<void> _addArtwork(SongEntity song) async {
+    if (song.id == null || !mounted) return;
+    final choice = await showModalBottomSheet<_ArtworkChoice>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Wrap(children: [
+          ListTile(
+            leading: const Icon(Icons.auto_awesome_rounded),
+            title: const Text('Búsqueda inteligente'),
+            subtitle: const Text('Busca portadas por canción y artista'),
+            onTap: () => Navigator.pop(sheetContext, _ArtworkChoice.smart),
+          ),
+          ListTile(
+            leading: const Icon(Icons.photo_library_outlined),
+            title: const Text('Elegir desde el dispositivo'),
+            onTap: () => Navigator.pop(sheetContext, _ArtworkChoice.file),
+          ),
+        ]),
+      ),
+    );
+    if (choice == _ArtworkChoice.smart) {
+      await _searchArtwork(song);
+    } else if (choice == _ArtworkChoice.file) {
+      await _pickArtworkFile(song);
+    }
+  }
+
+  Future<void> _pickArtworkFile(SongEntity song) async {
     final result = await FilePicker.platform.pickFiles(
       type: FileType.image,
       dialogTitle: 'Selecciona una portada',
@@ -366,6 +399,176 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     await ref
         .read(libraryRepositoryProvider)
         .updateSongArtwork(song.id!, destination.path);
+  }
+
+  Future<void> _searchArtwork(SongEntity song) async {
+    final suggestions = await showDialog<List<ArtworkSuggestion>>(
+      context: context,
+      builder: (_) => _ArtworkSearchDialog(song: song),
+    );
+    if (suggestions == null || suggestions.isEmpty || !mounted) return;
+    final selected = await showModalBottomSheet<ArtworkSuggestion>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheetContext) => SafeArea(
+        child: DraggableScrollableSheet(
+          initialChildSize: .72,
+          minChildSize: .48,
+          maxChildSize: .92,
+          expand: false,
+          builder: (context, controller) => Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 14),
+                child: Row(children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.primaryContainer,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(Icons.auto_awesome_rounded,
+                        color: Theme.of(context).colorScheme.primary),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Elige una portada',
+                              style: Theme.of(context).textTheme.titleLarge),
+                           Text(
+                               'Para “${song.title}” · ${suggestions.length} opciones',
+                               maxLines: 1,
+                               overflow: TextOverflow.ellipsis,
+                               style: Theme.of(context).textTheme.bodySmall),
+                        ]),
+                  ),
+                  IconButton(
+                    tooltip: 'Cerrar',
+                    onPressed: () => Navigator.pop(sheetContext),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ]),
+              ),
+              Expanded(
+                child: GridView.builder(
+                  controller: controller,
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 2,
+                    childAspectRatio: .83,
+                    mainAxisSpacing: 14,
+                    crossAxisSpacing: 14,
+                  ),
+                  itemCount: suggestions.length,
+                  itemBuilder: (context, index) {
+                    final item = suggestions[index];
+                    return Material(
+                      color:
+                          Theme.of(context).colorScheme.surfaceContainerHighest,
+                      elevation: 2,
+                      shadowColor: Colors.black38,
+                      borderRadius: BorderRadius.circular(16),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(16),
+                        onTap: () => Navigator.pop(sheetContext, item),
+                        child: Stack(fit: StackFit.expand, children: [
+                          Image.network(item.imageUrl.toString(),
+                              fit: BoxFit.cover,
+                              loadingBuilder: (_, child, progress) =>
+                                  progress == null
+                                      ? child
+                                      : const Center(
+                                          child: CircularProgressIndicator()),
+                              errorBuilder: (_, __, ___) => const Center(
+                                  child: Icon(Icons.broken_image_outlined,
+                                      size: 34))),
+                          const DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [Colors.transparent, Colors.black87],
+                                stops: [.35, 1],
+                              ),
+                            ),
+                          ),
+                          Positioned(
+                            top: 8,
+                            left: 8,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: Colors.black54,
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: Text(item.source,
+                                  style: const TextStyle(
+                                      color: Colors.white, fontSize: 10)),
+                            ),
+                          ),
+                          Positioned(
+                            left: 10,
+                            right: 10,
+                            bottom: 10,
+                            child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(item.album,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w700)),
+                                  Text(item.artist,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                          color: Colors.white70, fontSize: 12)),
+                                ]),
+                          ),
+                        ]),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (selected == null || song.id == null) return;
+    try {
+      final response = await http
+          .get(selected.imageUrl)
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode != 200) throw Exception();
+      final directory = Directory(
+          p.join((await getApplicationDocumentsDirectory()).path, 'artwork'));
+      await directory.create(recursive: true);
+      final destination = File(p.join(directory.path,
+          '${song.id}_${DateTime.now().millisecondsSinceEpoch}.jpg'));
+      await destination.writeAsBytes(response.bodyBytes);
+      await ref.read(libraryRepositoryProvider).updateSongArtwork(
+            song.id!,
+            destination.path,
+          );
+      if (mounted) {
+        showLibraryToast(context, 'Portada actualizada');
+      }
+    } catch (_) {
+      if (mounted) {
+        showLibraryToast(context, 'No se pudo descargar la portada',
+            icon: Icons.error_outline_rounded, isError: true);
+      }
+    }
   }
 
   Future<void> _playSong(SongEntity song, List<SongEntity> queue) async {
@@ -713,6 +916,54 @@ class _LibraryHeader extends StatelessWidget {
 
 /// Todo el encabezado de Inicio comparte el mismo scroll que las canciones.
 /// Así no queda una zona fija al subir o bajar la biblioteca.
+class _ArtworkSearchDialog extends StatelessWidget {
+  const _ArtworkSearchDialog({required this.song});
+
+  final SongEntity song;
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<List<ArtworkSuggestion>>(
+      future: const ArtworkSearchService().search(song),
+      builder: (context, snapshot) {
+        final waiting = snapshot.connectionState != ConnectionState.done;
+        final results = snapshot.data ?? const <ArtworkSuggestion>[];
+        return AlertDialog(
+          title: const Text('Búsqueda inteligente'),
+          content: SizedBox(
+            width: 330,
+            child: waiting
+                ? const Column(mainAxisSize: MainAxisSize.min, children: [
+                    CircularProgressIndicator(),
+                    SizedBox(height: 16),
+                    Text('Buscando portadas compatibles…'),
+                  ])
+                : snapshot.hasError
+                    ? const Text(
+                        'No se pudo realizar la búsqueda. Comprueba tu conexión e inténtalo después.')
+                    : results.isEmpty
+                        ? const Text(
+                            'No se encontraron portadas para esta canción.')
+                        : Text(
+                            'Encontré ${results.length} posibles portadas. Revisa y elige la correcta.'),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancelar'),
+            ),
+            if (results.isNotEmpty)
+              FilledButton(
+                onPressed: () => Navigator.pop(context, results),
+                child: const Text('Ver sugerencias'),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
 class _LibraryTopContent extends StatelessWidget {
   const _LibraryTopContent({
     required this.header,

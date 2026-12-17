@@ -1,12 +1,18 @@
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:palette_generator/palette_generator.dart';
 
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/settings/app_settings.dart';
+import '../../../library/data/services/artwork_search_service.dart';
 import '../../../library/domain/entities/song.dart';
+import '../../../library/presentation/providers/library_provider.dart';
 import '../providers/player_provider.dart';
 
 const nowPlayingArtworkHeroTag = 'now-playing-artwork';
@@ -98,6 +104,21 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                           tooltip: 'Ecualizador',
                           onPressed: () => _showEqualizer(context),
                           icon: const Icon(Icons.equalizer_rounded),
+                        ),
+                        IconButton(
+                          tooltip: state.sleepTimerRemaining == null
+                              ? 'Temporizador para dormir'
+                              : 'Temporizador activo: ${_formatDuration(state.sleepTimerRemaining!)}',
+                          onPressed: () => _showSleepTimer(context),
+                          icon: Icon(Icons.bedtime_rounded,
+                              color: state.sleepTimerRemaining == null
+                                  ? null
+                                  : _vibrant),
+                        ),
+                        IconButton(
+                          tooltip: 'Editar canción',
+                          onPressed: () => _showSongEditor(song),
+                          icon: const Icon(Icons.edit_outlined),
                         ),
                       ],
                     ),
@@ -259,6 +280,60 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
     );
   }
 
+  Future<void> _showSleepTimer(BuildContext context) async {
+    final remaining = ref.read(playerProvider).sleepTimerRemaining;
+    final minutes = await showModalBottomSheet<int?>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Row(children: [
+              Icon(Icons.bedtime_rounded,
+                  color: Theme.of(context).colorScheme.primary),
+              const SizedBox(width: 10),
+              Text('Temporizador para dormir',
+                  style: Theme.of(context).textTheme.titleLarge),
+            ]),
+            const SizedBox(height: 8),
+            Text(remaining == null
+                ? 'La música se pausará al terminar el tiempo.'
+                : 'Activo · faltan ${_formatDuration(remaining)}'),
+            const SizedBox(height: 16),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              for (final value in [15, 30, 45, 60])
+                ChoiceChip(
+                    label: Text('$value min'),
+                    selected: false,
+                    onSelected: (_) => Navigator.pop(sheetContext, value)),
+            ]),
+            const SizedBox(height: 12),
+            if (remaining != null)
+              TextButton.icon(
+                onPressed: () => Navigator.pop(sheetContext, 0),
+                icon: const Icon(Icons.timer_off_outlined),
+                label: const Text('Desactivar temporizador'),
+              ),
+          ]),
+        ),
+      ),
+    );
+    if (minutes != null) {
+      ref.read(playerProvider.notifier).setSleepTimer(
+          minutes == 0 ? null : Duration(minutes: minutes));
+    }
+  }
+
+  Future<void> _showSongEditor(SongEntity song) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => _EditSongSheet(song: song),
+    );
+  }
+
   void _loadPalette(SongEntity song) {
     final path = song.artworkPath;
     if (path == null || path == _palettePath || !File(path).existsSync()) {
@@ -266,17 +341,303 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
     }
     _palettePath = path;
     Future<void>(() async {
-      final palette = await PaletteGenerator.fromImageProvider(
-        ResizeImage(FileImage(File(path)), width: 96, height: 96),
-        maximumColorCount: 16,
-      );
-      if (!mounted || _palettePath != path) return;
-      setState(() {
-        _dominant = palette.dominantColor?.color ?? AppColors.primaryMuted;
-        _vibrant = palette.vibrantColor?.color ?? AppColors.primary;
-        _darkVibrant = palette.darkVibrantColor?.color ?? AppColors.background;
-      });
+      try {
+        final palette = await PaletteGenerator.fromImageProvider(
+          ResizeImage(FileImage(File(path)), width: 96, height: 96),
+          maximumColorCount: 16,
+        );
+        if (!mounted || _palettePath != path) return;
+        setState(() {
+          _dominant = palette.dominantColor?.color ?? AppColors.primaryMuted;
+          _vibrant = palette.vibrantColor?.color ?? AppColors.primary;
+          _darkVibrant =
+              palette.darkVibrantColor?.color ?? AppColors.background;
+        });
+      } catch (_) {
+        // Una portada dañada nunca debe cerrar el reproductor.
+      }
     });
+  }
+}
+
+class _EditSongSheet extends ConsumerStatefulWidget {
+  const _EditSongSheet({required this.song});
+
+  final SongEntity song;
+
+  @override
+  ConsumerState<_EditSongSheet> createState() => _EditSongSheetState();
+}
+
+class _EditSongSheetState extends ConsumerState<_EditSongSheet> {
+  late final TextEditingController _titleController;
+  late final TextEditingController _artistController;
+  String? _artworkPath;
+  bool _saving = false;
+  bool _searchingArtwork = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _titleController = TextEditingController(text: widget.song.title);
+    _artistController = TextEditingController(text: widget.song.artist);
+    _artworkPath = widget.song.artworkPath;
+  }
+
+  @override
+  void dispose() {
+    _titleController.dispose();
+    _artistController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickArtwork() async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.image,
+      dialogTitle: 'Selecciona una portada',
+    );
+    final sourcePath = result?.files.single.path;
+    if (sourcePath == null || !mounted) return;
+    try {
+      final folder = Directory(
+          p.join((await getApplicationDocumentsDirectory()).path, 'artwork'));
+      await folder.create(recursive: true);
+      final extension = p.extension(sourcePath).isEmpty
+          ? '.jpg'
+          : p.extension(sourcePath).toLowerCase();
+      final destination = File(p.join(folder.path,
+          '${widget.song.id ?? widget.song.filePath.hashCode}_${DateTime.now().millisecondsSinceEpoch}$extension'));
+      await File(sourcePath).copy(destination.path);
+      if (mounted) setState(() => _artworkPath = destination.path);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('No se pudo guardar la portada')));
+      }
+    }
+  }
+
+  Future<void> _chooseArtwork() async {
+    final choice = await showModalBottomSheet<bool>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Wrap(children: [
+          ListTile(
+            leading: const Icon(Icons.auto_awesome_rounded),
+            title: const Text('Búsqueda inteligente'),
+            subtitle: const Text('Busca portadas según el nombre de la canción'),
+            onTap: () => Navigator.pop(sheetContext, true),
+          ),
+          ListTile(
+            leading: const Icon(Icons.photo_library_outlined),
+            title: const Text('Elegir desde el dispositivo'),
+            onTap: () => Navigator.pop(sheetContext, false),
+          ),
+        ]),
+      ),
+    );
+    if (!mounted || choice == null) return;
+    if (choice) {
+      await _searchArtwork();
+    } else {
+      await _pickArtwork();
+    }
+  }
+
+  Future<void> _searchArtwork() async {
+    if (_searchingArtwork) return;
+    setState(() => _searchingArtwork = true);
+    try {
+      final querySong = widget.song.copyWith(title: _titleController.text.trim());
+      final results = await const ArtworkSearchService().search(querySong);
+      if (!mounted) return;
+      if (results.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('No se encontraron portadas')));
+        return;
+      }
+      final selected = await showModalBottomSheet<ArtworkSuggestion>(
+        context: context,
+        showDragHandle: true,
+        builder: (sheetContext) => SafeArea(
+          child: SizedBox(
+            height: 440,
+            child: Column(children: [
+              const ListTile(
+                leading: Icon(Icons.auto_awesome_rounded),
+                title: Text('Elige una portada'),
+                subtitle: Text('Revisa antes de aplicarla'),
+              ),
+              Expanded(
+                child: ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                  itemCount: results.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 8),
+                  itemBuilder: (_, index) {
+                    final item = results[index];
+                    return ListTile(
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14)),
+                      tileColor: Theme.of(context)
+                          .colorScheme
+                          .surfaceContainerHighest,
+                      leading: ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: Image.network(item.imageUrl.toString(),
+                            width: 52, height: 52, fit: BoxFit.cover,
+                            errorBuilder: (_, __, ___) => const SizedBox(
+                                width: 52,
+                                height: 52,
+                                child: Icon(Icons.broken_image_outlined))),
+                      ),
+                      title: Text(item.album, maxLines: 1,
+                          overflow: TextOverflow.ellipsis),
+                      subtitle: Text('${item.artist} · ${item.source}',
+                          maxLines: 1, overflow: TextOverflow.ellipsis),
+                      onTap: () => Navigator.pop(sheetContext, item),
+                    );
+                  },
+                ),
+              ),
+            ]),
+          ),
+        ),
+      );
+      if (selected == null || !mounted) return;
+      final response = await http.get(selected.imageUrl)
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode != 200) throw Exception('Imagen no disponible');
+      final folder = Directory(
+          p.join((await getApplicationDocumentsDirectory()).path, 'artwork'));
+      await folder.create(recursive: true);
+      final destination = File(p.join(folder.path,
+          '${widget.song.id ?? widget.song.filePath.hashCode}_${DateTime.now().millisecondsSinceEpoch}.jpg'));
+      await destination.writeAsBytes(response.bodyBytes);
+      if (mounted) setState(() => _artworkPath = destination.path);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('No se pudo obtener la portada')));
+      }
+    } finally {
+      if (mounted) setState(() => _searchingArtwork = false);
+    }
+  }
+
+  Future<void> _save() async {
+    final title = _titleController.text.trim();
+    final artist = _artistController.text.trim();
+    if (title.isEmpty || artist.isEmpty || _saving) return;
+    setState(() => _saving = true);
+    try {
+      final id = widget.song.id;
+      if (id != null) {
+        final repository = ref.read(libraryRepositoryProvider);
+        await repository.updateSongMetadata(id, title, artist);
+        if (_artworkPath != null && _artworkPath != widget.song.artworkPath) {
+          await repository.updateSongArtwork(id, _artworkPath!);
+        }
+      }
+      final updated = widget.song.copyWith(
+        title: title,
+        artist: artist,
+        artworkPath: _artworkPath,
+      );
+      ref.read(playerProvider.notifier).updateCurrentSongMetadata(updated);
+      if (mounted) Navigator.pop(context);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('No se pudo guardar la canción')));
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final artwork = _artworkPath;
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+            20, 4, 20, 20 + MediaQuery.viewInsetsOf(context).bottom),
+        child: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Row(children: [
+              Expanded(
+                  child: Text('Editar canción',
+                      style: Theme.of(context).textTheme.titleLarge)),
+              IconButton(
+                  tooltip: 'Cerrar',
+                  onPressed: _saving ? null : () => Navigator.pop(context),
+                  icon: const Icon(Icons.close_rounded)),
+            ]),
+            const SizedBox(height: 12),
+            InkWell(
+              borderRadius: BorderRadius.circular(16),
+              onTap: _saving || _searchingArtwork ? null : _chooseArtwork,
+              child: Row(children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: artwork != null && File(artwork).existsSync()
+                      ? Image.file(File(artwork), width: 72, height: 72,
+                          fit: BoxFit.cover)
+                      : Container(
+                          width: 72,
+                          height: 72,
+                          color: scheme.primaryContainer,
+                          child: Icon(Icons.add_photo_alternate_outlined,
+                              color: scheme.primary)),
+                ),
+                const SizedBox(width: 14),
+                const Expanded(
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                      Text('Cambiar portada'),
+                      SizedBox(height: 3),
+                      Text('Búscala en línea o elige una imagen local',
+                          style: TextStyle(fontSize: 12)),
+                    ])),
+                const Icon(Icons.chevron_right_rounded),
+              ]),
+            ),
+            const SizedBox(height: 18),
+            TextField(
+              controller: _titleController,
+              textInputAction: TextInputAction.next,
+              decoration: const InputDecoration(
+                  labelText: 'Nombre de la canción',
+                  prefixIcon: Icon(Icons.music_note_rounded)),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _artistController,
+              textInputAction: TextInputAction.done,
+              decoration: const InputDecoration(
+                labelText: 'Autor o artista',
+                prefixIcon: Icon(Icons.person_outline_rounded),
+              ),
+            ),
+            const SizedBox(height: 22),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton.icon(
+                onPressed: _saving ? null : _save,
+                icon: _saving
+                    ? const SizedBox(width: 18, height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.save_outlined),
+                label: const Text('Guardar cambios'),
+              ),
+            ),
+          ]),
+        ),
+      ),
+    );
   }
 }
 

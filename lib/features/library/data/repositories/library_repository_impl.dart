@@ -100,6 +100,9 @@ class LibraryRepository {
   Future<void> updateSongArtwork(int songId, String artworkPath) =>
       _db.updateSongArtwork(songId, artworkPath);
 
+  Future<void> updateSongMetadata(int songId, String title, String artist) =>
+      _db.updateSongMetadata(songId, title, artist);
+
   Stream<List<SongEntity>> watchHiddenSongs() {
     return _db.watchHiddenSongs().map((rows) => rows.map(_toEntity).toList());
   }

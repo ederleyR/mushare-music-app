@@ -158,6 +158,24 @@ class PlayerNotifier extends StateNotifier<PlayerState> {
     return player;
   }
 
+  /// Actualiza la canción visible sin cortar la reproducción actual.
+  void updateCurrentSongMetadata(SongEntity song) {
+    bool matches(SongEntity value) => value.filePath == song.filePath;
+    _queue = _queue.map((value) => matches(value) ? song : value).toList();
+    _sourceQueue =
+        _sourceQueue.map((value) => matches(value) ? song : value).toList();
+    for (var index = 0; index < _history.length; index++) {
+      if (matches(_history[index])) _history[index] = song;
+    }
+    state = state.copyWith(
+      currentSong: song,
+      queue: _queue,
+      queueIndex: _queueIndex,
+    );
+    _syncSystemMedia();
+    unawaited(_saveLastSession());
+  }
+
   void _syncSystemMedia({bool throttlePosition = false}) {
     final now = DateTime.now();
     if (throttlePosition &&

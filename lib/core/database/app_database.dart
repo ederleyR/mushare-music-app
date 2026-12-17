@@ -229,6 +229,12 @@ class AppDatabase extends _$AppDatabase {
     );
   }
 
+  Future<void> updateSongMetadata(int songId, String title, String artist) {
+    return (update(songs)..where((song) => song.id.equals(songId))).write(
+      SongsCompanion(title: Value(title), artist: Value(artist)),
+    );
+  }
+
   Future<void> setSongsHidden(Iterable<int> songIds, bool hidden) async {
     final ids = songIds.toList();
     if (ids.isEmpty) return;

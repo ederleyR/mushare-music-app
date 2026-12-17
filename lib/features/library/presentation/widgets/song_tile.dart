@@ -95,11 +95,18 @@ class SongTile extends StatelessWidget {
                   ],
                 ),
               ),
-              if (song.artworkPath == null && onArtworkTap != null)
+              if (onArtworkTap != null && song.artworkPath == null)
                 IconButton(
-                  tooltip: 'Agregar portada',
-                  icon: const Icon(Icons.add_photo_alternate_outlined,
-                      size: 22, color: AppColors.textSecondary),
+                  tooltip: song.artworkPath == null
+                      ? 'Agregar portada'
+                      : 'Editar portada',
+                  icon: Icon(
+                    song.artworkPath == null
+                        ? Icons.add_photo_alternate_outlined
+                        : Icons.edit_outlined,
+                    size: 22,
+                    color: AppColors.textSecondary,
+                  ),
                   onPressed: onArtworkTap,
                 ),
               if (onFavoriteTap != null)
@@ -177,10 +184,14 @@ class SongTile extends StatelessWidget {
                   onDeleteTap!();
                 },
               ),
-            if (song.artworkPath == null && onArtworkTap != null)
+            if (onArtworkTap != null && song.artworkPath == null)
               ListTile(
-                leading: const Icon(Icons.add_photo_alternate_outlined),
-                title: const Text('Agregar portada'),
+                leading: Icon(song.artworkPath == null
+                    ? Icons.add_photo_alternate_outlined
+                    : Icons.edit_outlined),
+                title: Text(song.artworkPath == null
+                    ? 'Agregar portada'
+                    : 'Editar portada'),
                 onTap: () {
                   Navigator.pop(sheetContext);
                   onArtworkTap!();

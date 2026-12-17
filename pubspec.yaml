@@ -49,6 +49,8 @@ dependencies:
 
   # --- Compartir por Bluetooth / apps del sistema ---
   share_plus: ^11.0.0
+  qr_flutter: ^4.1.0
+  mobile_scanner: ^6.0.11
 
   # --- Utilidades UI ---
   cached_network_image: ^3.4.1

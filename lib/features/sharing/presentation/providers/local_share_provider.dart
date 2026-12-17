@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
+import '../../../library/data/datasources/mushare_music_storage.dart';
 import '../../../library/data/repositories/library_repository_impl.dart';
 import '../../../library/domain/entities/playlist.dart';
 import '../../../library/domain/entities/song.dart';
@@ -96,24 +97,28 @@ class LocalShareState {
     this.isRunning = false,
     this.devices = const [],
     this.incomingTransfers = const [],
+    this.pairingPayload,
     this.error,
   });
 
   final bool isRunning;
   final List<LocalDevice> devices;
   final List<IncomingTransfer> incomingTransfers;
+  final String? pairingPayload;
   final String? error;
 
   LocalShareState copyWith({
     bool? isRunning,
     List<LocalDevice>? devices,
     List<IncomingTransfer>? incomingTransfers,
+    String? pairingPayload,
     String? error,
   }) =>
       LocalShareState(
         isRunning: isRunning ?? this.isRunning,
         devices: devices ?? this.devices,
         incomingTransfers: incomingTransfers ?? this.incomingTransfers,
+        pairingPayload: pairingPayload ?? this.pairingPayload,
         error: error,
       );
 }
@@ -178,11 +183,70 @@ class LocalShareNotifier extends StateNotifier<LocalShareState> {
           Timer.periodic(const Duration(seconds: 4), (_) => _announce());
       _cleanupTimer = Timer.periodic(
           const Duration(seconds: 10), (_) => _removeOfflineDevices());
-      state = state.copyWith(isRunning: true, error: null);
+      state = state.copyWith(
+        isRunning: true,
+        pairingPayload: await _createPairingPayload(),
+        error: null,
+      );
       _announce();
     } catch (error) {
       state = state.copyWith(error: 'No se pudo iniciar la red local: $error');
       await stop();
+    }
+  }
+
+  Future<String?> _createPairingPayload() async {
+    final server = _server;
+    if (server == null) return null;
+    final address = await _bestLocalAddress();
+    if (address == null) return null;
+    return jsonEncode({
+      'type': 'mushare-pair',
+      'id': _id,
+      'name': _userName,
+      'device': _deviceName,
+      'host': address.address,
+      'port': server.port,
+    });
+  }
+
+  Future<InternetAddress?> _bestLocalAddress() async {
+    try {
+      for (final network in await NetworkInterface.list()) {
+        for (final address in network.addresses) {
+          if (address.type == InternetAddressType.IPv4 &&
+              !address.isLoopback &&
+              !address.address.startsWith('169.254.')) {
+            return address;
+          }
+        }
+      }
+    } catch (_) {
+      // El descubrimiento automático sigue disponible si no se puede leer la IP.
+    }
+    return null;
+  }
+
+  Future<bool> pairFromQr(String payload) async {
+    try {
+      final raw = jsonDecode(payload) as Map<String, dynamic>;
+      if (raw['type'] != 'mushare-pair' || raw['id'] == _id) return false;
+      final host = raw['host'] as String?;
+      final port = raw['port'] as int?;
+      final id = raw['id'] as String?;
+      if (host == null || port == null || id == null) return false;
+      final address = InternetAddress(host);
+      _registerDevice({
+        'senderId': id,
+        'userName': raw['name'] as String? ?? 'Usuario',
+        'deviceName': raw['device'] as String? ?? 'Dispositivo',
+        'port': port,
+        'hasProfileImage': false,
+      }, address);
+      _announceTo(address);
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -285,6 +349,24 @@ class LocalShareNotifier extends StateNotifier<LocalShareState> {
             _profileImagePath != null && File(_profileImagePath!).existsSync(),
       });
 
+  void _announceTo(InternetAddress address) {
+    final socket = _socket;
+    if (socket == null) return;
+    socket.send(
+      utf8.encode(jsonEncode({
+        'type': 'mushare-discovery',
+        'senderId': _id,
+        'userName': _userName,
+        'deviceName': _deviceName,
+        'port': _server?.port,
+        'hasProfileImage': _profileImagePath != null &&
+            File(_profileImagePath!).existsSync(),
+      })),
+      address,
+      _discoveryPort,
+    );
+  }
+
   Future<void> shareSong(LocalDevice device, SongEntity song) =>
       _offer(device, title: song.title, songs: [song], isPlaylist: false);
 
@@ -373,8 +455,7 @@ class LocalShareNotifier extends StateNotifier<LocalShareState> {
         (total, data) => total + (data['fileSizeBytes'] as int? ?? 0),
       );
       var receivedBytes = 0;
-      final folder = Directory(path.join(
-          (await getApplicationDocumentsDirectory()).path, 'shared_music'));
+      final folder = await getMuShareMusicFolder();
       final artworkFolder = Directory(path.join(
           (await getApplicationDocumentsDirectory()).path, 'artwork_cache'));
       final playlistCoverFolder = Directory(path.join(
@@ -406,7 +487,7 @@ class LocalShareNotifier extends StateNotifier<LocalShareState> {
           ));
           continue;
         }
-        final output = _availablePath(folder, safeName);
+        final output = availableMuShareMusicFile(folder, safeName);
         downloadedFiles.add(output);
         await _download(transfer.senderAddress, transfer.senderPort,
             '/mushare/file/${transfer.token}/${data['index']}', output,
@@ -419,6 +500,9 @@ class LocalShareNotifier extends StateNotifier<LocalShareState> {
             totalFiles: files.length,
           ));
         });
+        // Android recibe primero en un archivo temporal de MuShare y luego
+        // publica una copia en Música/MuShare, que no se borra al desinstalar.
+        await publishAudioToPublicMusic(output);
         String? artworkPath;
         if (data['hasArtwork'] == true) {
           final artwork = File(path.join(artworkFolder.path,
@@ -558,18 +642,6 @@ class LocalShareNotifier extends StateNotifier<LocalShareState> {
       if (cancellation?._client == client) cancellation!._client = null;
       client.close(force: true);
     }
-  }
-
-  File _availablePath(Directory folder, String name) {
-    final stem = path.basenameWithoutExtension(name);
-    final extension = path.extension(name);
-    var candidate = File(path.join(folder.path, name));
-    var number = 2;
-    while (candidate.existsSync()) {
-      candidate = File(path.join(folder.path, '$stem ($number)$extension'));
-      number++;
-    }
-    return candidate;
   }
 
   Future<void> _handleHttpRequest(HttpRequest request) async {
