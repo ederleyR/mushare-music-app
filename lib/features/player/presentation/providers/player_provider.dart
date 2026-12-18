@@ -468,29 +468,38 @@ class PlayerNotifier extends StateNotifier<PlayerState> {
   }
 
   Future<void> _loadLyrics(SongEntity song) async {
-    state = PlayerState(
-      currentSong: state.currentSong,
-      isPlaying: state.isPlaying,
-      position: state.position,
-      duration: state.duration,
-      canGoPrevious: state.canGoPrevious,
-      canGoNext: state.canGoNext,
-      isShuffleEnabled: state.isShuffleEnabled,
-      repeatMode: state.repeatMode,
-      lyricsLoading: true,
-      volume: state.volume,
-      equalizerBands: state.equalizerBands,
-      queue: state.queue,
-      queueIndex: state.queueIndex,
-      sleepTimerRemaining: state.sleepTimerRemaining,
-    );
-    final lyrics = await _lyricsService.find(song);
-    if (state.currentSong?.filePath != song.filePath) return;
-    state = state.copyWith(
-      lyrics: lyrics,
-      lyricsLoading: false,
-      lyricsError: lyrics == null ? 'Letra no disponible' : null,
-    );
+    try {
+      state = PlayerState(
+        currentSong: state.currentSong,
+        isPlaying: state.isPlaying,
+        position: state.position,
+        duration: state.duration,
+        canGoPrevious: state.canGoPrevious,
+        canGoNext: state.canGoNext,
+        isShuffleEnabled: state.isShuffleEnabled,
+        repeatMode: state.repeatMode,
+        lyricsLoading: true,
+        volume: state.volume,
+        equalizerBands: state.equalizerBands,
+        queue: state.queue,
+        queueIndex: state.queueIndex,
+        sleepTimerRemaining: state.sleepTimerRemaining,
+      );
+      final lyrics = await _lyricsService.find(song);
+      if (state.currentSong?.filePath != song.filePath) return;
+      state = state.copyWith(
+        lyrics: lyrics,
+        lyricsLoading: false,
+        lyricsError: lyrics == null ? 'Letra no disponible' : null,
+      );
+    } catch (_) {
+      if (state.currentSong?.filePath == song.filePath) {
+        state = state.copyWith(
+          lyricsLoading: false,
+          lyricsError: 'Letra no disponible',
+        );
+      }
+    }
   }
 
   Future<void> toggle() async {
@@ -597,6 +606,24 @@ class PlayerNotifier extends StateNotifier<PlayerState> {
   }
 
   Future<void> _playWithCrossfade(SongEntity song) async {
+    // En Android abrir el siguiente archivo mientras se cambia el volumen
+    // puede terminar el motor nativo en algunos dispositivos. Evitamos el
+    // solapamiento y aplicamos un fundido de entrada a la nueva pista.
+    if (Platform.isAndroid) {
+      final player = _player;
+      if (player == null) {
+        await _play(song);
+        return;
+      }
+      final targetVolume = state.volume.clamp(0, 100).toDouble();
+      await player.setVolume(0);
+      await _play(song);
+      for (var step = 1; step <= 6; step++) {
+        await player.setVolume(targetVolume * step / 6);
+        await Future<void>.delayed(const Duration(milliseconds: 45));
+      }
+      return;
+    }
     final player = _player;
     if (player == null) {
       await _play(song);
