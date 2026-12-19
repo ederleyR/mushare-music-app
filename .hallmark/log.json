@@ -1,0 +1,15 @@
+[
+ {
+  "mode": "redesign",
+  "depth": "full",
+  "scope": "app",
+  "shape": "app screen",
+  "theme": "ultraviolet",
+  "axes": "contextual spotlight, compact overlay, mobile and desktop targeting",
+  "signature": "navigation destination revealed through a cutout and directional arrow",
+  "sections": "Inicio, Playlists, Compartir, Configuración",
+  "waived": [],
+  "prompt": "rediseña el tutorial estilo product tour, quiero que tenga flechitas que señalan y mensajes que dicen para que sirve y como usarlo",
+  "date": "2026-12-17"
+ }
+]

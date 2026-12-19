@@ -1,0 +1,20 @@
+{
+  "scanned": "2026-12-16",
+  "findings": {
+    "fonts": "Google Fonts Poppins for headings and Inter for body text (lib/core/theme/app_theme.dart)",
+    "palette": "MuShare dark and light themes with user-configurable accent color (lib/core/theme/app_theme.dart)",
+    "motion": "Flutter implicit animations and AnimatedSwitcher in the application shell",
+    "spacing": "Material 3 layout with 8 to 24 dp spacing",
+    "framework": "Flutter with Riverpod"
+  },
+  "preserve": [
+    "MuShare color scheme and configurable accent",
+    "Poppins and Inter typography",
+    "existing four navigation destinations and their callbacks"
+  ],
+  "introduce": [
+    "contextual product tour with navigation spotlight",
+    "directional arrow and concise per-section guidance",
+    "reduced-motion-aware transitions"
+  ]
+}
