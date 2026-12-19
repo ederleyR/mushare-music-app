@@ -5,9 +5,12 @@ import 'dart:math';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../../core/database/database_provider.dart';
+import '../../../library/data/datasources/audio_scanner.dart';
 import '../../../library/domain/entities/song.dart';
 import '../../../../core/database/app_database.dart';
 import '../../data/lyrics_service.dart';
@@ -110,7 +113,8 @@ class PlayerState {
 
 class PlayerNotifier extends StateNotifier<PlayerState> {
   PlayerNotifier(AppDatabase database)
-      : _lyricsService = LyricsService(database),
+      : _database = database,
+        _lyricsService = LyricsService(database),
         super(const PlayerState()) {
     SystemMediaService.bind(
       onToggle: toggle,
@@ -121,6 +125,7 @@ class PlayerNotifier extends StateNotifier<PlayerState> {
   }
 
   Player? _player;
+  final AppDatabase _database;
   final LyricsService _lyricsService;
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   DateTime _lastSystemMediaSyncAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -445,8 +450,14 @@ class PlayerNotifier extends StateNotifier<PlayerState> {
 
   Future<void> _play(SongEntity song) async {
     try {
+      final playableSong = await _prepareSongForPlayback(song);
+      if (playableSong == null) {
+        state = state.copyWith(
+            error: 'El archivo ya no está disponible en el dispositivo.');
+        return;
+      }
       state = PlayerState(
-        currentSong: song,
+        currentSong: playableSong,
         canGoPrevious: _canGoPrevious(),
         canGoNext: _canGoNext(),
         isShuffleEnabled: state.isShuffleEnabled,
@@ -456,15 +467,66 @@ class PlayerNotifier extends StateNotifier<PlayerState> {
         queueIndex: _queueIndex,
         sleepTimerRemaining: state.sleepTimerRemaining,
       );
-      unawaited(_loadLyrics(song));
+      unawaited(_loadLyrics(playableSong));
       final player = _ensurePlayer();
-      await player.open(Media(song.filePath));
+      await player.open(Media(playableSong.filePath));
       await _applyEqualizer();
       await player.play();
       _syncSystemMedia();
     } catch (error) {
       state = state.copyWith(error: 'No se pudo abrir el archivo: $error');
     }
+  }
+
+  Future<SongEntity?> _prepareSongForPlayback(SongEntity song) async {
+    final resolvedPath = await resolveAndroidMediaPath(song.filePath);
+    final resolvedSong = resolvedPath == song.filePath
+        ? song
+        : song.copyWith(filePath: resolvedPath);
+    final source = File(resolvedPath);
+    if (!await source.exists()) return null;
+    // Las entradas antiguas podían apuntar a Downloads u otra aplicación.
+    // Al reproducirlas por primera vez las trasladamos a MuShare para que
+    // sigan accesibles con el almacenamiento restringido de Android.
+    if (!Platform.isAndroid ||
+        song.filePath.contains(
+            '${Platform.pathSeparator}imported_music${Platform.pathSeparator}')) {
+      return resolvedSong;
+    }
+    try {
+      final importFolder = Directory(p.join(
+          (await getApplicationDocumentsDirectory()).path, 'imported_music'));
+      await importFolder.create(recursive: true);
+      final extension = p.extension(song.filePath).isEmpty
+          ? '.mp3'
+          : p.extension(song.filePath).toLowerCase();
+      final safeTitle = song.title.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+      final destination = File(p.join(importFolder.path,
+          '${DateTime.now().microsecondsSinceEpoch}_$safeTitle$extension'));
+      await source.copy(destination.path);
+      final migrated = resolvedSong.copyWith(filePath: destination.path);
+      if (song.id != null) {
+        await _database.updateSongFilePath(song.id!, destination.path);
+      }
+      _replaceSongPath(resolvedSong, migrated);
+      return migrated;
+    } catch (_) {
+      // Si la ruta ya era propia o Android niega la copia, aún intentamos
+      // reproducir el archivo original que el usuario seleccionó.
+      return resolvedSong;
+    }
+  }
+
+  void _replaceSongPath(SongEntity original, SongEntity migrated) {
+    bool matches(SongEntity item) => item.filePath == original.filePath;
+    _queue = _queue.map((item) => matches(item) ? migrated : item).toList();
+    _sourceQueue =
+        _sourceQueue.map((item) => matches(item) ? migrated : item).toList();
+    for (var index = 0; index < _history.length; index++) {
+      if (matches(_history[index])) _history[index] = migrated;
+    }
+    _queueIndex =
+        _queue.indexWhere((item) => item.filePath == migrated.filePath);
   }
 
   Future<void> _loadLyrics(SongEntity song) async {
@@ -607,20 +669,15 @@ class PlayerNotifier extends StateNotifier<PlayerState> {
 
   Future<void> _playWithCrossfade(SongEntity song) async {
     // En Android abrir el siguiente archivo mientras se cambia el volumen
-    // puede terminar el motor nativo en algunos dispositivos. Evitamos el
-    // solapamiento y aplicamos un fundido de entrada a la nueva pista.
+    // puede terminar el motor nativo en algunos dispositivos. El cambio
+    // directo conserva la estabilidad al avanzar entre canciones.
     if (Platform.isAndroid) {
-      final player = _player;
-      if (player == null) {
+      if (_isTransitioning) return;
+      _isTransitioning = true;
+      try {
         await _play(song);
-        return;
-      }
-      final targetVolume = state.volume.clamp(0, 100).toDouble();
-      await player.setVolume(0);
-      await _play(song);
-      for (var step = 1; step <= 6; step++) {
-        await player.setVolume(targetVolume * step / 6);
-        await Future<void>.delayed(const Duration(milliseconds: 45));
+      } finally {
+        _isTransitioning = false;
       }
       return;
     }

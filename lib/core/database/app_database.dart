@@ -235,6 +235,12 @@ class AppDatabase extends _$AppDatabase {
     );
   }
 
+  Future<void> updateSongFilePath(int songId, String filePath) {
+    return (update(songs)..where((song) => song.id.equals(songId))).write(
+      SongsCompanion(filePath: Value(filePath)),
+    );
+  }
+
   Future<void> setSongsHidden(Iterable<int> songIds, bool hidden) async {
     final ids = songIds.toList();
     if (ids.isEmpty) return;

@@ -36,6 +36,24 @@ const _supportedExtensions = [
 
 const minimumAudioDurationMs = 80 * 1000;
 
+Future<String> resolveAndroidMediaPath(String path) async {
+  if (!Platform.isAndroid || await File(path).exists()) return path;
+
+  final candidates = <String>{};
+  for (final replacement in {
+    '/Download': RegExp(r'/download(?=/|$)', caseSensitive: false),
+    '/Music': RegExp(r'/music(?=/|$)', caseSensitive: false),
+    '/Documents': RegExp(r'/documents(?=/|$)', caseSensitive: false),
+  }.entries) {
+    candidates.add(path.replaceAll(replacement.value, replacement.key));
+  }
+
+  for (final candidate in candidates) {
+    if (await File(candidate).exists()) return candidate;
+  }
+  return path;
+}
+
 bool isAcceptableAudioDuration(int durationMs) {
   return durationMs <= 0 || durationMs > minimumAudioDurationMs;
 }
@@ -88,8 +106,9 @@ class MobileAudioScanner implements AudioScanner {
         // No debe detener el escaneo completo por una canción.
       }
 
+      final resolvedPath = await resolveAndroidMediaPath(song.data);
       result.add(SongEntity(
-        filePath: song.data,
+        filePath: resolvedPath,
         title: song.title,
         artist: song.artist ?? 'Desconocido',
         album: song.album ?? 'Desconocido',
@@ -124,13 +143,25 @@ class MobileAudioScanner implements AudioScanner {
     final result = <SongEntity>[];
     for (final pickedFile in pickedFiles.files) {
       File? file;
-      if (pickedFile.path != null) {
-        file = File(pickedFile.path!);
-      } else if (pickedFile.bytes != null) {
-        final safeName =
-            pickedFile.name.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
-        file = File(p.join(importedDirectory.path, safeName));
-        await file.writeAsBytes(pickedFile.bytes!);
+      // En Android el selector puede devolver una ruta de otra aplicación
+      // (por ejemplo Downloads/Spotidownloader). Guardarla directamente hace
+      // que luego media_kit no siempre pueda abrirla. Se importa una copia
+      // propia para que la reproducción no dependa de ese permiso temporal.
+      final safeName =
+          pickedFile.name.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+      final destination = File(p.join(importedDirectory.path,
+          '${DateTime.now().microsecondsSinceEpoch}_$safeName'));
+      try {
+        if (pickedFile.path != null) {
+          await File(pickedFile.path!).copy(destination.path);
+          file = destination;
+        } else if (pickedFile.bytes != null) {
+          await destination.writeAsBytes(pickedFile.bytes!);
+          file = destination;
+        }
+      } catch (_) {
+        // Si Android no permite leer el origen, no se agrega una entrada rota.
+        continue;
       }
       if (file == null ||
           !await file.exists() ||
@@ -248,19 +279,6 @@ class DesktopAudioScanner implements AudioScanner {
     // No es seguro escanear carpetas por defecto en Desktop: puede recorrer
     // directorios muy grandes y congelar la app si se ejecuta en el hilo UI.
     return [];
-  }
-
-  List<Directory> _defaultMusicDirectories() {
-    final homeDir =
-        Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'];
-    if (homeDir == null) return const [];
-
-    return [
-      Directory(p.join(homeDir, 'Music')),
-      Directory(p.join(homeDir, 'OneDrive', 'Music')),
-      Directory(p.join(homeDir, 'Documents', 'Music')),
-      Directory(p.join(homeDir, 'Downloads')),
-    ];
   }
 }
 
